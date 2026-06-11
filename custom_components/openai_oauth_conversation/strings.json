@@ -1,0 +1,45 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Authenticate",
+        "description": "Set the assistant defaults, then continue to sign in with OpenAI OAuth.",
+        "data": {
+          "name": "Name",
+          "model": "Model",
+          "prompt": "System prompt",
+          "max_output_tokens": "Max output tokens"
+        }
+      },
+      "auth_manual": {
+        "title": "OpenAI sign-in",
+        "description": "1. Open [this OpenAI sign-in link]({authorize_url}).\n2. Complete sign-in in your browser.\n3. When your browser lands on a localhost page or connection error, copy the **full URL** from the address bar.\n4. Paste that URL below.",
+        "data": {
+          "openai_login_url": "Open this OpenAI login URL in your browser",
+          "callback_url": "Paste the final callback URL from your browser"
+        }
+      },
+      "reconfigure": {
+        "title": "Settings",
+        "description": "Update the assistant defaults.",
+        "data": {
+          "name": "Name",
+          "model": "Model",
+          "prompt": "System prompt",
+          "max_output_tokens": "Max output tokens"
+        }
+      }
+    },
+    "error": {
+      "missing_code": "Paste the full callback URL or authorization code.",
+      "state_mismatch": "The returned OAuth state did not match this setup attempt. Start over and try again."
+    },
+    "abort": {
+      "oauth_failed": "OAuth token exchange failed: {details}",
+      "oauth_error": "OAuth response was invalid.",
+      "cannot_connect": "Authenticated, but the Codex backend test request failed. Try again.",
+      "reconfigure_successful": "Settings updated."
+    }
+  }
+}
