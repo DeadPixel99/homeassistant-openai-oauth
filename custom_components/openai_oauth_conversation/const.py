@@ -1,4 +1,5 @@
 """Constants for OpenAI OAuth Conversation."""
+
 from __future__ import annotations
 
 import logging
@@ -21,6 +22,7 @@ DEFAULT_MAX_OUTPUT_TOKENS = 1000
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 TOKEN_URL = "https://auth.openai.com/oauth/token"
 CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
+CODEX_MODELS_URL = "https://chatgpt.com/backend-api/codex/models"
 
 AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize"
 SCOPE = "openid profile email offline_access"

@@ -1,4 +1,5 @@
 """Small async client for ChatGPT/Codex OAuth Responses backend."""
+
 from __future__ import annotations
 
 import base64
@@ -20,6 +21,7 @@ from homeassistant.helpers.json import json_dumps
 
 from .const import (
     CLIENT_ID,
+    CODEX_MODELS_URL,
     CODEX_RESPONSES_URL,
     CONF_ACCESS_TOKEN,
     CONF_EXPIRES,
@@ -48,6 +50,52 @@ class OpenAIOAuthError(Exception):
     """OpenAI OAuth backend error."""
 
 
+async def list_models(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, str]:
+    """Return the models available to the authenticated ChatGPT account."""
+    token = await refresh_token(hass, entry)
+    session = async_get_clientsession(hass)
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    async with session.get(
+        CODEX_MODELS_URL,
+        params={"client_version": "0.1.0"},
+        headers=headers,
+        timeout=aiohttp.ClientTimeout(total=30),
+    ) as resp:
+        body = await resp.text()
+        if resp.status >= 400:
+            raise OpenAIOAuthError(
+                f"Could not fetch Codex models ({resp.status}): {body[:300]}"
+            )
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError as err:
+            raise OpenAIOAuthError("Codex models response was not valid JSON") from err
+
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        raise OpenAIOAuthError("Codex models response did not contain a model list")
+
+    choices: dict[str, str] = {}
+    for model in sorted(
+        (item for item in models if isinstance(item, dict)),
+        key=lambda item: (item.get("priority", 9999), item.get("slug", "")),
+    ):
+        slug = model.get("slug")
+        if isinstance(slug, str) and slug:
+            display_name = model.get("display_name")
+            choices[slug] = (
+                f"{display_name} ({slug})"
+                if isinstance(display_name, str) and display_name != slug
+                else slug
+            )
+    if not choices:
+        raise OpenAIOAuthError("Codex returned no available models")
+    return choices
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -68,14 +116,18 @@ async def refresh_token(hass: HomeAssistant, entry: ConfigEntry) -> str:
         "refresh_token": refresh,
         "client_id": CLIENT_ID,
     }
-    async with session.post(TOKEN_URL, data=data, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+    async with session.post(
+        TOKEN_URL, data=data, timeout=aiohttp.ClientTimeout(total=30)
+    ) as resp:
         text = await resp.text()
         if resp.status >= 400:
             try:
                 entry.async_start_reauth(hass)
             except Exception:
                 pass
-            raise OpenAIOAuthError(f"OAuth refresh failed ({resp.status}): {text[:300]}")
+            raise OpenAIOAuthError(
+                f"OAuth refresh failed ({resp.status}): {text[:300]}"
+            )
         payload = json.loads(text)
 
     new_access = payload.get("access_token")
@@ -106,7 +158,9 @@ def image_bytes_part(data: bytes, mime_type: str = "image/jpeg") -> dict[str, st
     return image_url_part(f"data:{mime_type};base64,{encoded}")
 
 
-async def _iter_sse(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple[str | None, dict[str, Any]]]:
+async def _iter_sse(
+    resp: aiohttp.ClientResponse,
+) -> AsyncIterator[tuple[str | None, dict[str, Any]]]:
     event: str | None = None
     data_lines: list[str] = []
     async for raw in resp.content:
@@ -129,7 +183,9 @@ async def _iter_sse(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple[str | N
             data_lines.append(line[5:].strip())
 
 
-def _format_tool(tool: llm.Tool, custom_serializer: Callable[[Any], Any] | None) -> dict[str, Any]:
+def _format_tool(
+    tool: llm.Tool, custom_serializer: Callable[[Any], Any] | None
+) -> dict[str, Any]:
     """Format an HA LLM tool for OpenAI Responses."""
     return {
         "type": "function",
@@ -195,10 +251,14 @@ async def _create_turn(
         "Accept": "text/event-stream",
     }
     timeout = aiohttp.ClientTimeout(total=180)
-    async with session.post(CODEX_RESPONSES_URL, json=payload, headers=headers, timeout=timeout) as resp:
+    async with session.post(
+        CODEX_RESPONSES_URL, json=payload, headers=headers, timeout=timeout
+    ) as resp:
         if resp.status >= 400:
             body_preview = await resp.text()
-            raise OpenAIOAuthError(f"Codex response failed ({resp.status}): {body_preview[:500]}")
+            raise OpenAIOAuthError(
+                f"Codex response failed ({resp.status}): {body_preview[:500]}"
+            )
         chunks: list[str] = []
         calls: list[llm.ToolInput] = []
         events: list[dict[str, Any]] = []
@@ -215,7 +275,9 @@ async def _create_turn(
                     calls.append(call)
             elif typ == "response.failed":
                 raise OpenAIOAuthError(f"Codex response failed: {data}")
-        return CodexTurn(text="".join(chunks).strip(), function_calls=calls, raw_events=events)
+        return CodexTurn(
+            text="".join(chunks).strip(), function_calls=calls, raw_events=events
+        )
 
 
 async def create_response(
@@ -278,7 +340,10 @@ async def create_tool_response(
             )
             try:
                 result = await llm_api.async_call_tool(call)
-            except (Exception, vol.Invalid) as err:  # HA upstream also reports tool errors to model
+            except (
+                Exception,
+                vol.Invalid,
+            ) as err:  # HA upstream also reports tool errors to model
                 result = {"error": type(err).__name__, "error_text": str(err)}
             input_items.append(
                 {

@@ -4,10 +4,9 @@
     "step": {
       "user": {
         "title": "Authenticate",
-        "description": "Set the assistant defaults, then continue to sign in with OpenAI OAuth.",
+        "description": "Set the assistant defaults, then continue to sign in with OpenAI OAuth. You will choose from the models available to your account after signing in.",
         "data": {
           "name": "Name",
-          "model": "Model",
           "prompt": "System prompt",
           "max_output_tokens": "Max output tokens"
         }
@@ -18,6 +17,13 @@
         "data": {
           "openai_login_url": "Open this OpenAI login URL in your browser",
           "callback_url": "Paste the final callback URL from your browser"
+        }
+      },
+      "model": {
+        "title": "Choose a model",
+        "description": "Select a model from the current Codex model catalog for your OpenAI account.",
+        "data": {
+          "model": "Model"
         }
       },
       "reconfigure": {
@@ -39,6 +45,7 @@
       "oauth_failed": "OAuth token exchange failed: {details}",
       "oauth_error": "OAuth response was invalid.",
       "cannot_connect": "Authenticated, but the Codex backend test request failed. Try again.",
+      "cannot_fetch_models": "Authenticated, but the available Codex models could not be loaded. Try again later.",
       "reconfigure_successful": "Settings updated."
     }
   }
