@@ -1,10 +1,11 @@
 """Config flow for OpenAI OAuth Conversation."""
+
 from __future__ import annotations
 
 import secrets
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs
 
 import aiohttp
 import voluptuous as vol
@@ -12,7 +13,7 @@ from yarl import URL
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
 
-from .codex_client import create_response, text_part
+from .codex_client import create_response, list_models, text_part
 from .const import (
     AUTHORIZE_URL,
     CLIENT_ID,
@@ -27,6 +28,7 @@ from .const import (
     DEFAULT_NAME,
     DEFAULT_PROMPT,
     DOMAIN,
+    LOGGER,
     ORIGINATOR,
     SCOPE,
     TOKEN_URL,
@@ -79,6 +81,7 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
     _oauth_state: str
     _code_verifier: str
     _authorize_url: str
+    _pending_data: dict[str, Any]
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -86,7 +89,6 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
         """Start flow."""
         if user_input is not None:
             self._oauth_input = {
-                CONF_MODEL: user_input.get(CONF_MODEL, DEFAULT_MODEL),
                 CONF_PROMPT: user_input.get(CONF_PROMPT, DEFAULT_PROMPT),
                 CONF_MAX_OUTPUT_TOKENS: user_input.get(
                     CONF_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS
@@ -98,7 +100,6 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = vol.Schema(
             {
                 vol.Optional("name", default=DEFAULT_NAME): str,
-                vol.Optional(CONF_MODEL, default=DEFAULT_MODEL): str,
                 vol.Optional(CONF_PROMPT, default=DEFAULT_PROMPT): str,
                 vol.Optional(
                     CONF_MAX_OUTPUT_TOKENS, default=DEFAULT_MAX_OUTPUT_TOKENS
@@ -117,14 +118,28 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
             if not code:
                 return self.async_show_form(
                     step_id="auth_manual",
-                    data_schema=vol.Schema({vol.Required("openai_login_url", default=self._authorize_url): str, vol.Required("callback_url"): str}),
+                    data_schema=vol.Schema(
+                        {
+                            vol.Required(
+                                "openai_login_url", default=self._authorize_url
+                            ): str,
+                            vol.Required("callback_url"): str,
+                        }
+                    ),
                     errors={"base": "missing_code"},
                     description_placeholders={"authorize_url": self._authorize_url},
                 )
             if returned_state and returned_state != self._oauth_state:
                 return self.async_show_form(
                     step_id="auth_manual",
-                    data_schema=vol.Schema({vol.Required("openai_login_url", default=self._authorize_url): str, vol.Required("callback_url"): str}),
+                    data_schema=vol.Schema(
+                        {
+                            vol.Required(
+                                "openai_login_url", default=self._authorize_url
+                            ): str,
+                            vol.Required("callback_url"): str,
+                        }
+                    ),
                     errors={"base": "state_mismatch"},
                     description_placeholders={"authorize_url": self._authorize_url},
                 )
@@ -150,7 +165,12 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self.async_show_form(
             step_id="auth_manual",
-            data_schema=vol.Schema({vol.Required("openai_login_url", default=self._authorize_url): str, vol.Required("callback_url"): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required("openai_login_url", default=self._authorize_url): str,
+                    vol.Required("callback_url"): str,
+                }
+            ),
             description_placeholders={"authorize_url": self._authorize_url},
         )
 
@@ -188,35 +208,65 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
         except (TypeError, ValueError):
             return self.async_abort(reason="oauth_error")
 
-        data = {
+        self._pending_data = {
             CONF_ACCESS_TOKEN: access,
             CONF_REFRESH_TOKEN: refresh,
             CONF_EXPIRES: int((time.time() + expires_in) * 1000),
-            CONF_MODEL: self._oauth_input.get(CONF_MODEL, DEFAULT_MODEL),
             CONF_PROMPT: self._oauth_input.get(CONF_PROMPT, DEFAULT_PROMPT),
             CONF_MAX_OUTPUT_TOKENS: self._oauth_input.get(
                 CONF_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS
             ),
         }
 
+        if self.context.get("source") == "reauth":
+            entry = self._get_reauth_entry()
+            new_data = dict(entry.data)
+            new_data.update(self._pending_data)
+            return self.async_update_reload_and_abort(entry, data_updates=new_data)
+
+        return await self.async_step_model()
+
+    async def async_step_model(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose a model from the authenticated account's Codex catalog."""
         temp_entry = type(
             "TempEntry",
             (),
-            {"data": data, "title": self._oauth_input.get("name", DEFAULT_NAME)},
+            {
+                "data": self._pending_data,
+                "title": self._oauth_input.get("name", DEFAULT_NAME),
+            },
         )()
+        if user_input is None:
+            try:
+                models = await list_models(
+                    self.hass,
+                    temp_entry,  # type: ignore[arg-type]
+                )
+            except Exception as err:
+                LOGGER.warning("Could not load available Codex models: %s", err)
+                return self.async_abort(reason="cannot_fetch_models")
+            return self.async_show_form(
+                step_id="model",
+                data_schema=vol.Schema({vol.Required(CONF_MODEL): vol.In(models)}),
+            )
+
+        model = user_input[CONF_MODEL]
         try:
             await create_response(
                 self.hass,
                 temp_entry,  # type: ignore[arg-type]
-                model=data[CONF_MODEL],
+                model=model,
                 instructions="Reply with exactly: ok",
                 content=[text_part("ok")],
             )
         except Exception:
             return self.async_abort(reason="cannot_connect")
 
+        self._pending_data[CONF_MODEL] = model
         return self.async_create_entry(
-            title=self._oauth_input.get("name", DEFAULT_NAME), data=data
+            title=self._oauth_input.get("name", DEFAULT_NAME), data=self._pending_data
         )
 
     async def async_step_reconfigure(
@@ -243,12 +293,24 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
                 title=user_input.get("name", entry.title),
             )
 
+        try:
+            models = await list_models(self.hass, entry)
+        except Exception as err:
+            LOGGER.warning("Could not refresh available Codex models: %s", err)
+            models = {
+                entry.data.get(CONF_MODEL, DEFAULT_MODEL): entry.data.get(
+                    CONF_MODEL, DEFAULT_MODEL
+                )
+            }
+
+        current_model = entry.data.get(CONF_MODEL, DEFAULT_MODEL)
+        models.setdefault(current_model, current_model)
         schema = vol.Schema(
             {
                 vol.Optional("name", default=entry.title): str,
                 vol.Optional(
                     CONF_MODEL, default=entry.data.get(CONF_MODEL, DEFAULT_MODEL)
-                ): str,
+                ): vol.In(models),
                 vol.Optional(
                     CONF_PROMPT, default=entry.data.get(CONF_PROMPT, DEFAULT_PROMPT)
                 ): str,
@@ -262,9 +324,7 @@ class OpenAIOAuthConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self.async_show_form(step_id="reconfigure", data_schema=schema)
 
-    async def async_step_reauth(
-        self, entry_data: dict[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Reauthenticate existing entry."""
         self._oauth_input = {
             CONF_MODEL: entry_data.get(CONF_MODEL, DEFAULT_MODEL),

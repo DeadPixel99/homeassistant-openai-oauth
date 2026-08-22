@@ -9,6 +9,8 @@ Unofficial Home Assistant custom integration that uses ChatGPT/Codex OAuth token
 - `generate_content` service
 - `analyze_image` service for camera/image entities, image URLs, and local image files
 - Automatic OAuth token refresh
+- Live model discovery from the Codex backend during setup and reconfiguration
+- Model selection can be changed later from the integration's **Reconfigure** flow
 - Manual OAuth callback flow compatible with Home Assistant running on a server while the browser is on another device
 
 ## Important warnings
@@ -33,6 +35,11 @@ This is unofficial and experimental.
    - complete login
    - when your browser lands on `localhost:1455` and shows a connection error, copy the full URL from the address bar
    - paste that full callback URL into Home Assistant
+   - select one of the models currently available to your OpenAI account
+
+To switch an existing integration to a newer model, open its menu under
+**Settings → Devices & services**, choose **Reconfigure**, and select a model from
+the freshly fetched Codex model catalog.
 
 ## Manual installation
 
