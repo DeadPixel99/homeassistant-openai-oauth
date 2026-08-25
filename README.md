@@ -7,6 +7,8 @@ Unofficial Home Assistant custom integration that uses ChatGPT/Codex OAuth token
 - Conversation agent for Home Assistant Assist
 - Home Assistant Assist LLM tool/control support
 - `generate_content` service
+- `generate_image` service using GPT Image 2 through the Responses
+  image-generation tool
 - `analyze_image` service for camera/image entities, image URLs, and local image files
 - Automatic OAuth token refresh
 - Live model discovery from the Codex backend during setup and reconfiguration
@@ -79,6 +81,23 @@ prompt: Describe what is visible in this image.
 entity_id:
   - camera.front_door
 ```
+
+### `openai_oauth_conversation.generate_image`
+
+Generate a PNG through the Responses API image-generation tool and save it in
+Home Assistant's local media directory.
+
+Example action data:
+
+```yaml
+config_entry: YOUR_CONFIG_ENTRY_ID
+prompt: A cozy modern living room at sunset, photorealistic, no text.
+filename: living-room.png
+```
+
+The optional `model` field selects the mainline model that invokes the image
+generation tool. If omitted, the integration's configured model is used. The
+service response contains the saved path and a `media-source://` content ID.
 
 ## Security notes
 

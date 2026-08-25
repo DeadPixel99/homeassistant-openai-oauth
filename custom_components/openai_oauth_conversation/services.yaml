@@ -27,6 +27,40 @@ generate_content:
         number:
           min: 1
           max: 8000
+generate_image:
+  name: Generate image
+  description: >-
+    Generate a PNG with GPT Image 2 through the Responses image-generation
+    tool and save it under Home Assistant media.
+  fields:
+    config_entry:
+      name: Config entry
+      required: true
+      selector:
+        config_entry:
+          integration: openai_oauth_conversation
+    prompt:
+      name: Prompt
+      required: true
+      selector:
+        text:
+          multiline: true
+    model:
+      name: Mainline model
+      description: >-
+        Mainline model that invokes the GPT Image 2 image-generation tool.
+        Defaults to the integration model.
+      required: false
+      example: gpt-5.6-luna
+      selector:
+        text:
+    filename:
+      name: Filename
+      description: PNG filename under media/openai_oauth_conversation.
+      required: false
+      example: generated-image.png
+      selector:
+        text:
 analyze_image:
   name: Analyze image
   description: Analyze image files, URLs, image entities, or camera entities through the ChatGPT/Codex OAuth backend.

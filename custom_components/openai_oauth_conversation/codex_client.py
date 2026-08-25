@@ -32,10 +32,23 @@ from .const import (
 
 MAX_TOOL_ITERATIONS = 10
 
+# aiohttp's default StreamReader line iterator rejects lines over 512 KiB.
+# Image-generation SSE events can contain multi-megabyte base64 payloads in a
+# single data line, so the stream is chunked manually with an explicit cap.
+MAX_SSE_LINE_BYTES = 64 * 1024 * 1024
+
 
 @dataclass
 class CodexResponse:
     text: str
+    raw_events: list[dict[str, Any]]
+
+
+@dataclass
+class CodexImageResponse:
+    """Image data returned by the Responses image-generation tool."""
+
+    images: list[bytes]
     raw_events: list[dict[str, Any]]
 
 
@@ -163,24 +176,52 @@ async def _iter_sse(
 ) -> AsyncIterator[tuple[str | None, dict[str, Any]]]:
     event: str | None = None
     data_lines: list[str] = []
-    async for raw in resp.content:
-        line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        if not line:
-            if data_lines:
-                data = "\n".join(data_lines)
-                try:
-                    yield event, json.loads(data)
-                except json.JSONDecodeError:
-                    LOGGER.debug("Skipping non-json SSE payload: %s", data[:200])
-            event = None
-            data_lines = []
-            continue
-        if line.startswith(":"):
-            continue
+    pending = bytearray()
+
+    async for chunk in resp.content.iter_any():
+        pending.extend(chunk)
+
+        while (newline_index := pending.find(b"\n")) != -1:
+            raw = bytes(pending[:newline_index])
+            del pending[: newline_index + 1]
+
+            if len(raw) > MAX_SSE_LINE_BYTES:
+                raise OpenAIOAuthError("SSE event exceeds the 64 MiB safety limit")
+
+            line = raw.decode("utf-8", "replace").rstrip("\r")
+            if not line:
+                if data_lines:
+                    data = "\n".join(data_lines)
+                    try:
+                        yield event, json.loads(data)
+                    except json.JSONDecodeError:
+                        LOGGER.debug("Skipping non-json SSE payload: %s", data[:200])
+                event = None
+                data_lines = []
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+
+        if len(pending) > MAX_SSE_LINE_BYTES:
+            raise OpenAIOAuthError("SSE event exceeds the 64 MiB safety limit")
+
+    if pending:
+        line = bytes(pending).decode("utf-8", "replace").rstrip("\r")
         if line.startswith("event:"):
             event = line[6:].strip()
         elif line.startswith("data:"):
             data_lines.append(line[5:].strip())
+
+    if data_lines:
+        data = "\n".join(data_lines)
+        try:
+            yield event, json.loads(data)
+        except json.JSONDecodeError:
+            LOGGER.debug("Skipping non-json SSE payload: %s", data[:200])
 
 
 def _format_tool(
@@ -263,8 +304,10 @@ async def _create_turn(
         calls: list[llm.ToolInput] = []
         events: list[dict[str, Any]] = []
         async for _event, data in _iter_sse(resp):
-            events.append(data)
             typ = data.get("type")
+            if typ == "response.image_generation_call.partial_image":
+                continue
+            events.append(data)
             if typ == "response.output_text.delta":
                 chunks.append(str(data.get("delta") or ""))
             elif typ == "response.output_text.done" and not chunks:
@@ -298,6 +341,40 @@ async def create_response(
         input_items=[{"role": "user", "content": content}],
     )
     return CodexResponse(text=turn.text, raw_events=turn.raw_events)
+
+
+async def create_image_response(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    *,
+    model: str,
+    prompt: str,
+) -> CodexImageResponse:
+    """Generate images with the Responses API image-generation tool."""
+    turn = await _create_turn(
+        hass,
+        entry,
+        model=model,
+        instructions=None,
+        input_items=[{"role": "user", "content": [text_part(prompt)]}],
+        tools=[{"type": "image_generation", "action": "generate"}],
+    )
+    images: list[bytes] = []
+    for event in turn.raw_events:
+        if event.get("type") != "response.output_item.done":
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict) or item.get("type") != "image_generation_call":
+            continue
+        result = item.get("result")
+        if isinstance(result, str) and result:
+            try:
+                images.append(base64.b64decode(result, validate=True))
+            except ValueError as err:
+                raise OpenAIOAuthError("Image response contained invalid base64 data") from err
+    if not images:
+        raise OpenAIOAuthError("The response did not contain a generated image")
+    return CodexImageResponse(images=images, raw_events=turn.raw_events)
 
 
 async def create_tool_response(
