@@ -14,7 +14,13 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, selector
 from homeassistant.helpers.typing import ConfigType
 
-from .codex_client import create_response, image_bytes_part, image_url_part, text_part
+from .codex_client import (
+    create_image_response,
+    create_response,
+    image_bytes_part,
+    image_url_part,
+    text_part,
+)
 from .const import (
     CONF_MAX_OUTPUT_TOKENS,
     CONF_MODEL,
@@ -34,6 +40,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 SERVICE_GENERATE_CONTENT = "generate_content"
 SERVICE_ANALYZE_IMAGE = "analyze_image"
+SERVICE_GENERATE_IMAGE = "generate_image"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -81,6 +88,27 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
         return {"response_text": result.text, "text": result.text}
 
+    async def generate_image(call: ServiceCall) -> ServiceResponse:
+        entry = _get_entry(hass, call.data["config_entry"])
+        model = call.data.get(CONF_MODEL) or entry.data.get(CONF_MODEL, DEFAULT_MODEL)
+        result = await create_image_response(
+            hass,
+            entry,
+            model=model,
+            prompt=call.data[CONF_PROMPT],
+        )
+        filename = Path(call.data.get("filename") or "generated-image.png").name
+        if not filename.lower().endswith(".png"):
+            filename += ".png"
+        relative_path = Path(DOMAIN) / filename
+        output_path = Path(hass.config.path("media")) / relative_path
+        await hass.async_add_executor_job(output_path.parent.mkdir, 0o755, True, True)
+        await hass.async_add_executor_job(output_path.write_bytes, result.images[0])
+        return {
+            "path": str(output_path),
+            "media_content_id": f"media-source://media_source/local/{relative_path.as_posix()}",
+        }
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_GENERATE_CONTENT,
@@ -91,6 +119,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 vol.Required(CONF_PROMPT): str,
                 vol.Optional(CONF_MODEL): str,
                 vol.Optional(CONF_MAX_OUTPUT_TOKENS): int,
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GENERATE_IMAGE,
+        generate_image,
+        schema=vol.Schema(
+            {
+                vol.Required("config_entry"): selector.ConfigEntrySelector(
+                    {"integration": DOMAIN}
+                ),
+                vol.Required(CONF_PROMPT): str,
+                vol.Optional(CONF_MODEL): str,
+                vol.Optional("filename"): str,
             }
         ),
         supports_response=SupportsResponse.ONLY,
